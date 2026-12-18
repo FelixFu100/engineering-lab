@@ -1,5 +1,5 @@
 // Engineering Lab v2.0 Service Worker — Offline-First PWA Support
-const CACHE_NAME = 'eng-lab-v2.0.0';
+const CACHE_NAME = 'eng-lab-v2.1.0';
 const ASSETS = [
   './',
   './index.html',
@@ -8,7 +8,9 @@ const ASSETS = [
   './js/data-lessons.js',
   './js/data-extras.js',
   './js/data-curriculum.js',
+  './js/data-tutor.js',
   './js/sync.js',
+  './js/tutor.js',
   './js/app.js',
   './icons/icon.svg',
   './icons/icon-192.png',

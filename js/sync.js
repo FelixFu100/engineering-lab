@@ -95,6 +95,17 @@ window.ELSync = (() => {
         out.notes[id] = rn;
       }
 
+      // Pinned YouTube videos
+      out.videos = out.videos || {};
+      const lv = local.videos?.[id] || '';
+      const rv = remote.videos?.[id] || '';
+      if (remoteNewer) {
+        if (rv) out.videos[id] = rv;
+        else delete out.videos[id];
+      } else if (!lv && rv) {
+        out.videos[id] = rv;
+      }
+
       if (rt > lt) out.meta[id] = rt;
     }
 

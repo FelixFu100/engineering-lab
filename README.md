@@ -5,6 +5,7 @@
 🔗 **線上直接使用**：https://felixfu100.github.io/engineering-lab/
 
 ## 核心功能
+- **AI 動態白板影片家教（AhaBoard 風格）**：70 堂課皆內建 **5 幕動態白板教學影片**（白話生活比喻 → 動態 SVG 電路/波形畫板 → 公式拆解 → 案例與踩坑 → 面試一句話總結），支援中文白話 / 英文面試語音同步朗讀、靜音字幕、語速調整、劇院放大、**隨時「舉手打斷發問」**（內建離線家教 + 選填 Gemini API Key 自由追問）與 **YouTube 實戰影片搭配／跨裝置釘選**。
 - **70 堂系統化教材**：50 堂硬體研發主線（`L01`–`L50`）+ 20 堂 FPGA / 工程自動化程式（`F01`–`F20`），每堂皆含核心公式、工程案例、實測驗證、**實務常見踩坑**、90 秒英文面試口說與 4 選 1 工程檢核測驗。
 - **圖解與推導深化**：涵蓋 MLCC 阻抗曲線、RC 暫態、Setup/Hold & 2-FF CDC、Buck Hot Loop、Bode Plot、傳輸線回流與反彈圖、Microstrip vs Stripline、眼圖、PDN 反共振、Stitching Via、PCIe LTSSM、CM/DM 雜訊、探棒地彈簧、Board Bring-up SOP、STA 路徑、UART 訊框與 Async FIFO 等 SVG 工程圖表。
 - **間隔重複複習（SRS）與通勤翻卡模式**：依 SM-2 演算法自動排程複習日期，錯題自動加入明日複習。

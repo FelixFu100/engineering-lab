@@ -32,6 +32,7 @@
       checklist: {},
       srs: {},
       notes: {},
+      videos: {},
       bookmarks: {},
       quiz: {},
       meta: {},
@@ -695,9 +696,9 @@
       <div class="card hero">
         <div class="eyebrow">Senior Hardware R&amp;D · IC Design House</div>
         <h1>從工程理論到<br>可驗證的硬體實戰力</h1>
-        <p>每週 ${goal} 小時系統進修 · 70 單元教材、間隔重複翻卡、工程計算器與跨裝置雲端同步</p>
+        <p>每週 ${goal} 小時系統進修 · 70 單元 AI 動態白板影片家教、間隔重複翻卡與跨裝置雲端同步</p>
         <div class="toolbar">
-          <button class="hero-cta" onclick="openLesson('${next.id}')">繼續學習 ${next.id} →</button>
+          <button class="hero-cta" onclick="openLesson('${next.id}')">▶ AI 白板影片開課 ${next.id} →</button>
           ${due.length ? `<button onclick="startFlashcards('due')">今日間隔複習 (${due.length})</button>` : `<button onclick="startFlashcards('priority')">通勤翻卡記憶</button>`}
           <button onclick="go('plan')">12 週計畫</button>
           <button onclick="go('interview')">面試口說</button>
@@ -824,6 +825,9 @@
           ${MASTERY_LABELS.map((lbl, lv) => `<button class="mastery-btn m${lv} ${m === lv ? 'active' : ''}" onclick="setMastery('${x.id}',${lv})">${lv === 3 ? '✓ ' : ''}${lbl}</button>`).join('')}
         </div>
       </div>
+
+      <!-- AhaBoard-Style Interactive AI Whiteboard Video Tutor -->
+      <div id="tutor-theater-root"></div>
 
       <!-- Focus Timer Bar -->
       <div class="focus-bar">
@@ -1289,6 +1293,20 @@
         ${pairUrl ? `<p class="muted">⚠ 配對連結內含你的 Gist 權杖，僅限傳送給自己的裝置，請勿公開分享；開啟後網址列會自動清除權杖。</p>` : ''}
       </div>
 
+      <!-- Optional Live Gemini AI Tutor Key -->
+      <div class="card">
+        <div class="split">
+          <h3>🤖 AI 白板家教進階設定（選填 Gemini API Key）</h3>
+          <span class="tag ${window.ELTutor?.getGeminiKey() ? 'ok' : ''}">${window.ELTutor?.getGeminiKey() ? '已啟用自由追問' : '離線家教模式'}</span>
+        </div>
+        <p class="muted">每課內建的「5 幕動態白板影片＋語音講解＋快速提問」<b>免金鑰即可離線使用</b>。若想在觀看影片時輸入<b>任意自訂硬體問題</b>讓 AI 即時寫上白板回答，可至 <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener">Google AI Studio ↗</a> 取得免費 Gemini API Key（僅存本機，不上傳至公開程式庫）。</p>
+        <div class="toolbar">
+          <input id="gemini-key-inp" type="password" placeholder="貼上 Gemini API Key (AIza...)，留空則維持離線家教" value="${esc(window.ELTutor?.getGeminiKey() || '')}">
+          <button class="primary" onclick="window._saveGeminiKey()">儲存金鑰</button>
+          ${window.ELTutor?.getGeminiKey() ? `<button class="danger" onclick="window._clearGeminiKey()">清除</button>` : ''}
+        </div>
+      </div>
+
       <!-- PWA Install & Weekly Goal -->
       <div class="grid two">
         <div class="card">
@@ -1343,6 +1361,48 @@
       </div>
     `;
   }
+
+  window._saveGeminiKey = function () {
+    const k = (document.getElementById('gemini-key-inp')?.value || '').trim();
+    window.ELTutor?.setGeminiKey(k);
+    render();
+    notify(k ? '已啟用 Gemini 即時白板追問家教！' : '已切換為離線白板家教模式');
+  };
+
+  window._clearGeminiKey = function () {
+    window.ELTutor?.setGeminiKey('');
+    render();
+    notify('已清除本機 Gemini API Key');
+  };
+
+  window.getPinnedVideo = function (id) {
+    return (state.videos && state.videos[id]) || '';
+  };
+
+  window._promptPinVideo = function (id) {
+    const cur = window.getPinnedVideo(id);
+    const input = prompt('請貼上這堂課想搭配觀看的 YouTube 影片網址（支援 youtube.com / youtu.be，會自動同步到 iPhone 與平板）：', cur ? `https://youtu.be/${cur}` : '');
+    if (input === null) return;
+    const ytId = window.ELTutor?.parseYouTubeId(input);
+    if (!ytId) {
+      notify('無法辨識 YouTube 影片連結，請貼上完整網址或 11 碼影片 ID');
+      return;
+    }
+    if (!state.videos) state.videos = {};
+    state.videos[id] = ytId;
+    touchItem(id);
+    save();
+    if (window.ELTutor && get(id)) window.ELTutor.mount(get(id));
+    notify('已釘選 YouTube 影片並排程同步至其他裝置！');
+  };
+
+  window._clearPinVideo = function (id) {
+    if (state.videos) delete state.videos[id];
+    touchItem(id);
+    save();
+    if (window.ELTutor && get(id)) window.ELTutor.mount(get(id));
+    notify('已移除此課釘選影片');
+  };
 
   window._saveAndSync = async function () {
     const token = (document.getElementById('sync-token')?.value || '').trim();
@@ -1503,6 +1563,7 @@
 
   // Main Render
   function render() {
+    if (page !== 'lesson' && window.ELTutor) window.ELTutor.destroy();
     updateChrome();
     const views = { home, library, lesson, plan, quiz, interview, tools, resources, settings };
     const viewEl = document.getElementById('view');
@@ -1511,7 +1572,10 @@
     if (page === 'library') listUpdate();
     if (page === 'lesson') {
       const x = get(current);
-      if (x) renderOptions(x, 'lessonquiz');
+      if (x) {
+        if (window.ELTutor) window.ELTutor.mount(x);
+        renderOptions(x, 'lessonquiz');
+      }
       updateTimerUI();
     }
     if (page === 'interview') window._interviewList();
