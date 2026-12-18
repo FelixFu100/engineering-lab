@@ -1,0 +1,331 @@
+// Engineering Lab v2.0 — Private GitHub Gist Cross-Device Sync & Smart Merge Engine
+// Token stays strictly in local browser storage (never committed, never sent to third parties).
+
+window.ELSync = (() => {
+  const CFG_KEY = 'felix-engineering-lab-sync-cfg';
+  const GIST_FILENAME = 'engineering-lab-felix-sync.json';
+  const GIST_DESC = 'Engineering Lab (Felix) — Cross-Device Learning Sync Data';
+  const API = 'https://api.github.com';
+
+  let status = 'idle'; // idle | syncing | ok | offline | error
+  let statusMsg = '';
+  let pushTimer = null;
+  let lastPullAt = 0;
+
+  function loadCfg() {
+    try {
+      const raw = localStorage.getItem(CFG_KEY);
+      return raw ? JSON.parse(raw) : { token: '', gistId: '', lastSync: '', autoSync: true, pendingPush: false };
+    } catch {
+      return { token: '', gistId: '', lastSync: '', autoSync: true, pendingPush: false };
+    }
+  }
+
+  function saveCfg(cfg) {
+    try { localStorage.setItem(CFG_KEY, JSON.stringify(cfg)); } catch {}
+  }
+
+  function isConfigured() {
+    const c = loadCfg();
+    return Boolean(c.token && c.token.trim().length > 10);
+  }
+
+  function headers(token) {
+    return {
+      'Accept': 'application/vnd.github+json',
+      'Authorization': `Bearer ${token.trim()}`,
+      'Content-Type': 'application/json',
+      'X-GitHub-Api-Version': '2022-11-28'
+    };
+  }
+
+  // Smart lesson-granular merge between local and remote states
+  function mergeState(local, remote) {
+    if (!remote || typeof remote !== 'object') return local;
+    const out = JSON.parse(JSON.stringify(local));
+    const lMeta = local.meta || {};
+    const rMeta = remote.meta || {};
+    out.meta = { ...lMeta };
+
+    const allIds = new Set([
+      ...Object.keys(local.mastery || {}), ...Object.keys(remote.mastery || {}),
+      ...Object.keys(local.done || {}), ...Object.keys(remote.done || {}),
+      ...Object.keys(local.bookmarks || {}), ...Object.keys(remote.bookmarks || {}),
+      ...Object.keys(local.notes || {}), ...Object.keys(remote.notes || {}),
+      ...Object.keys(local.checklist || {}), ...Object.keys(remote.checklist || {}),
+      ...Object.keys(lMeta), ...Object.keys(rMeta)
+    ]);
+
+    for (const id of allIds) {
+      const lt = lMeta[id] || '';
+      const rt = rMeta[id] || '';
+      const remoteNewer = rt && (!lt || rt > lt);
+
+      // Mastery & Done
+      const lm = Number(local.mastery?.[id] ?? (local.done?.[id] ? 2 : 0));
+      const rm = Number(remote.mastery?.[id] ?? (remote.done?.[id] ? 2 : 0));
+      const chosenM = remoteNewer ? rm : (lt ? lm : Math.max(lm, rm));
+      if (chosenM > 0) out.mastery[id] = chosenM;
+      else delete out.mastery[id];
+      if (chosenM >= 2) out.done[id] = true;
+      else delete out.done[id];
+
+      // Bookmarks
+      if (remoteNewer) {
+        if (remote.bookmarks?.[id]) out.bookmarks[id] = true;
+        else delete out.bookmarks[id];
+      } else if (!lt && remote.bookmarks?.[id]) {
+        out.bookmarks[id] = true;
+      }
+
+      // Checklist (union if no timestamp, else newer wins)
+      const lc = Array.isArray(local.checklist?.[id]) ? local.checklist[id] : null;
+      const rc = Array.isArray(remote.checklist?.[id]) ? remote.checklist[id] : null;
+      if (remoteNewer && rc) out.checklist[id] = rc;
+      else if (!lc && rc) out.checklist[id] = rc;
+      else if (lc && rc && !lt && !rt) out.checklist[id] = lc.map((v, i) => Boolean(v || rc[i]));
+
+      // Notes (keep newer non-empty, or if remote is newer keep remote)
+      const ln = local.notes?.[id] || '';
+      const rn = remote.notes?.[id] || '';
+      if (remoteNewer) {
+        if (rn) out.notes[id] = rn;
+        else delete out.notes[id];
+      } else if (!ln && rn) {
+        out.notes[id] = rn;
+      }
+
+      if (rt > lt) out.meta[id] = rt;
+    }
+
+    // Quiz history: newer date wins, keep max wrongCount
+    const qIds = new Set([...Object.keys(local.quiz || {}), ...Object.keys(remote.quiz || {})]);
+    for (const id of qIds) {
+      const lq = local.quiz?.[id];
+      const rq = remote.quiz?.[id];
+      if (!lq && rq) out.quiz[id] = rq;
+      else if (lq && rq) {
+        const pick = (rq.date || '') > (lq.date || '') ? { ...rq } : { ...lq };
+        pick.wrongCount = Math.max(Number(lq.wrongCount) || 0, Number(rq.wrongCount) || 0);
+        out.quiz[id] = pick;
+      }
+    }
+
+    // SRS schedule: newer lastReview wins
+    const sIds = new Set([...Object.keys(local.srs || {}), ...Object.keys(remote.srs || {})]);
+    for (const id of sIds) {
+      const ls = local.srs?.[id];
+      const rs = remote.srs?.[id];
+      if (!ls && rs) out.srs[id] = rs;
+      else if (ls && rs && (rs.lastReview || '') > (ls.lastReview || '')) out.srs[id] = rs;
+    }
+
+    // Study sessions: deduplicate by unique session id (exact additive merge across devices!)
+    const sessMap = new Map();
+    for (const s of [...(local.sessions || []), ...(remote.sessions || [])]) {
+      if (s && s.id) sessMap.set(s.id, s);
+    }
+    out.sessions = Array.from(sessMap.values()).sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+
+    // Custom lessons: union by id, newer updatedAt wins
+    const cMap = new Map();
+    for (const c of (local.custom || [])) if (c && c.id) cMap.set(c.id, c);
+    for (const c of (remote.custom || [])) {
+      if (!c || !c.id) continue;
+      const ex = cMap.get(c.id);
+      if (!ex || (c.updatedAt || '') > (ex.updatedAt || '')) cMap.set(c.id, c);
+    }
+    out.custom = Array.from(cMap.values());
+
+    // Skills radar: newer updatedAt wins
+    if (remote.skills && (!local.skills?.updatedAt || (remote.skills.updatedAt || '') > (local.skills.updatedAt || ''))) {
+      out.skills = remote.skills;
+    }
+
+    // Weekly goal & last lesson
+    if ((remote.updatedAt || '') > (local.updatedAt || '')) {
+      if (remote.last) out.last = remote.last;
+      if (remote.weeklyGoalHours) out.weeklyGoalHours = remote.weeklyGoalHours;
+    }
+
+    out.updatedAt = new Date().toISOString();
+    return out;
+  }
+
+  async function findExistingGist(token) {
+    const res = await fetch(`${API}/gists?per_page=50`, { headers: headers(token) });
+    if (!res.ok) throw new Error(`GitHub API ${res.status}（請確認 Token 是否具備 gist 權限）`);
+    const list = await res.json();
+    const match = list.find(g => g.files && g.files[GIST_FILENAME]);
+    return match ? match.id : '';
+  }
+
+  async function createGist(token, stateObj) {
+    const res = await fetch(`${API}/gists`, {
+      method: 'POST',
+      headers: headers(token),
+      body: JSON.stringify({
+        description: GIST_DESC,
+        public: false,
+        files: { [GIST_FILENAME]: { content: JSON.stringify(stateObj, null, 2) } }
+      })
+    });
+    if (!res.ok) throw new Error(`建立私有 Gist 失敗 (${res.status})`);
+    const data = await res.json();
+    return data.id;
+  }
+
+  async function fetchGistState(token, gistId) {
+    const res = await fetch(`${API}/gists/${encodeURIComponent(gistId)}`, {
+      headers: headers(token),
+      cache: 'no-store'
+    });
+    if (!res.ok) throw new Error(`讀取 Gist 失敗 (${res.status})`);
+    const data = await res.json();
+    const file = data.files?.[GIST_FILENAME] || Object.values(data.files || {})[0];
+    if (!file) return null;
+    let raw = file.content;
+    if (file.truncated && file.raw_url) {
+      const r2 = await fetch(file.raw_url, { cache: 'no-store' });
+      raw = await r2.text();
+    }
+    return JSON.parse(raw);
+  }
+
+  async function updateGistState(token, gistId, stateObj) {
+    const res = await fetch(`${API}/gists/${encodeURIComponent(gistId)}`, {
+      method: 'PATCH',
+      headers: headers(token),
+      body: JSON.stringify({
+        description: GIST_DESC,
+        files: { [GIST_FILENAME]: { content: JSON.stringify(stateObj, null, 2) } }
+      })
+    });
+    if (!res.ok) throw new Error(`更新雲端 Gist 失敗 (${res.status})`);
+  }
+
+  function setStatus(s, msg = '') {
+    status = s;
+    statusMsg = msg;
+    if (typeof window.onSyncStatusChange === 'function') window.onSyncStatusChange(status, statusMsg);
+  }
+
+  // Full bidirectional sync: Pull -> Smart Merge -> Push
+  async function syncNow(getState, applyMergedState, { silent = false } = {}) {
+    const cfg = loadCfg();
+    if (!cfg.token) {
+      setStatus('idle', '未設定雲端同步');
+      return { ok: false, reason: 'not_configured' };
+    }
+    if (!navigator.onLine) {
+      cfg.pendingPush = true;
+      saveCfg(cfg);
+      setStatus('offline', '目前離線，恢復連線將自動同步');
+      return { ok: false, reason: 'offline' };
+    }
+
+    setStatus('syncing', '正在同步至 GitHub Private Gist…');
+    try {
+      let gistId = (cfg.gistId || '').trim();
+      const localState = getState();
+
+      if (!gistId) {
+        gistId = await findExistingGist(cfg.token);
+      }
+
+      if (!gistId) {
+        gistId = await createGist(cfg.token, localState);
+        cfg.gistId = gistId;
+        cfg.lastSync = new Date().toISOString();
+        cfg.pendingPush = false;
+        saveCfg(cfg);
+        lastPullAt = Date.now();
+        setStatus('ok', '已建立私有雲端備份並同步');
+        return { ok: true, created: true, gistId };
+      }
+
+      const remoteState = await fetchGistState(cfg.token, gistId);
+      const merged = remoteState ? mergeState(localState, remoteState) : localState;
+      applyMergedState(merged);
+      await updateGistState(cfg.token, gistId, merged);
+
+      cfg.gistId = gistId;
+      cfg.lastSync = new Date().toISOString();
+      cfg.pendingPush = false;
+      saveCfg(cfg);
+      lastPullAt = Date.now();
+      setStatus('ok', '雲端已同步');
+      return { ok: true, gistId };
+    } catch (err) {
+      setStatus('error', err.message || '同步失敗');
+      if (!silent) throw err;
+      return { ok: false, error: err.message };
+    }
+  }
+
+  function schedulePush(getState, applyMergedState) {
+    const cfg = loadCfg();
+    if (!cfg.token || !cfg.autoSync) return;
+    if (!navigator.onLine) {
+      cfg.pendingPush = true;
+      saveCfg(cfg);
+      setStatus('offline', '離線暫存中');
+      return;
+    }
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(() => {
+      syncNow(getState, applyMergedState, { silent: true });
+    }, 2600);
+  }
+
+  function maybePullOnFocus(getState, applyMergedState) {
+    const cfg = loadCfg();
+    if (!cfg.token || !cfg.autoSync || !navigator.onLine) return;
+    if (Date.now() - lastPullAt < 45000 && !cfg.pendingPush) return;
+    syncNow(getState, applyMergedState, { silent: true });
+  }
+
+  // Pairing URL helper (keeps token in URL hash only, strips immediately on arrival)
+  function buildPairingUrl() {
+    const cfg = loadCfg();
+    if (!cfg.token) return '';
+    const payload = JSON.stringify({ t: cfg.token.trim(), g: (cfg.gistId || '').trim() });
+    const b64 = btoa(unescape(encodeURIComponent(payload))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const base = window.location.origin + window.location.pathname;
+    return `${base}#pair=${b64}`;
+  }
+
+  function tryConsumePairingHash() {
+    const h = window.location.hash || '';
+    if (!h.startsWith('#pair=')) return false;
+    try {
+      let b64 = h.slice(6).replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4) b64 += '=';
+      const json = decodeURIComponent(escape(atob(b64)));
+      const data = JSON.parse(json);
+      if (data && typeof data.t === 'string' && data.t.length > 10) {
+        const cfg = loadCfg();
+        cfg.token = data.t.trim();
+        if (typeof data.g === 'string') cfg.gistId = data.g.trim();
+        cfg.autoSync = true;
+        saveCfg(cfg);
+        history.replaceState(null, '', window.location.pathname + window.location.search);
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+
+  return {
+    loadCfg,
+    saveCfg,
+    isConfigured,
+    mergeState,
+    syncNow,
+    schedulePush,
+    maybePullOnFocus,
+    buildPairingUrl,
+    tryConsumePairingHash,
+    getStatus: () => ({ status, statusMsg })
+  };
+})();

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f2136"/>
+      <stop offset="100%" stop-color="#144457"/>
+    </linearGradient>
+    <linearGradient id="chip" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2dd4bf"/>
+      <stop offset="100%" stop-color="#0891b2"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <!-- Subtle PCB traces -->
+  <g stroke="#5eead4" stroke-width="10" stroke-linecap="round" opacity="0.32" fill="none">
+    <path d="M96 156H152L172 176"/>
+    <path d="M96 256H146"/>
+    <path d="M96 356H152L172 336"/>
+    <path d="M416 156H360L340 176"/>
+    <path d="M416 256H366"/>
+    <path d="M416 356H360L340 336"/>
+    <path d="M256 88V146"/>
+    <path d="M256 366V424"/>
+  </g>
+  <!-- IC Package -->
+  <rect x="150" y="150" width="212" height="212" rx="34" fill="#0c1c2e" stroke="url(#chip)" stroke-width="14"/>
+  <!-- Oscilloscope waveform inside chip -->
+  <path d="M184 268H212L232 204L262 308L286 244L304 268H328" fill="none" stroke="#5eead4" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Pin 1 dot -->
+  <circle cx="192" cy="192" r="10" fill="#f59e0b"/>
+</svg>

@@ -1,0 +1,42 @@
+{
+  "name": "Engineering Lab · 工程專業進修總控中心",
+  "short_name": "Eng Lab",
+  "description": "Felix 長期硬體研發、SI/PI、Power、IC 與 FPGA 工程專業學習總控中心",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0f2136",
+  "theme_color": "#0f2136",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "今日間隔複習",
+      "short_name": "複習",
+      "url": "./#quiz"
+    },
+    {
+      "name": "工程計算器",
+      "short_name": "計算器",
+      "url": "./#tools"
+    }
+  ]
+}
