@@ -46,7 +46,10 @@
       weeklyGoalHours: 10,
       last: 'L16',
       theme: 'light',
-      custom: []
+      custom: [],
+      interviewPlans: [],
+      interviewLogs: [],
+      weaknessDb: {}
     };
   }
 
@@ -144,6 +147,9 @@
       window.ELSync.schedulePush(() => state, applyMergedState);
     }
   }
+  window._getAppState = () => state;
+  window._commitAppState = () => save();
+  window._notify = notify;
 
   function applyMergedState(merged) {
     state = { ...defaults(), ...merged, skills: { ...defaults().skills, ...(merged.skills || {}) } };
@@ -414,7 +420,7 @@
     ['library', '全部教材'],
     ['plan', '12 週計畫'],
     ['quiz', '複習與測驗'],
-    ['interview', '面試訓練'],
+    ['interview', '企業面試與弱點'],
     ['tools', '工程計算器'],
     ['resources', '實作與資源'],
     ['settings', '同步與筆記']
@@ -423,8 +429,8 @@
   const mobileTabs = [
     ['home', '總覽', '⌂'],
     ['library', '教材', '▤'],
+    ['interview', '面試', '🎯'],
     ['quiz', '複習', '↻'],
-    ['tools', '計算', '⊞'],
     ['settings', '同步', '☁']
   ];
 
@@ -457,6 +463,7 @@
     document.documentElement.classList.toggle('dark', state.theme === 'dark');
 
     const navEl = document.getElementById('nav');
+    const weakCnt = window.ELInterview ? window.ELInterview.getWeaknessSummary(state).totalWeakItems : 0;
     if (navEl) {
       navEl.innerHTML = navs.map(([id, label]) => {
         const isActive = page === id || (page === 'lesson' && id === 'library');
@@ -464,6 +471,8 @@
         if (id === 'library') badge = `<span class="badge">${total}</span>`;
         else if (id === 'quiz' && (due > 0 || mistakes().length > 0)) {
           badge = `<span class="badge alert">${due + mistakes().length}</span>`;
+        } else if (id === 'interview' && weakCnt > 0) {
+          badge = `<span class="badge alert">弱點 ${weakCnt}</span>`;
         }
         return `<button class="${isActive ? 'active' : ''}" onclick="go('${id}')"><span>${label}</span>${badge}</button>`;
       }).join('');
@@ -473,8 +482,9 @@
     if (bnEl) {
       bnEl.innerHTML = mobileTabs.map(([id, label, ic]) => {
         const isActive = page === id || (page === 'lesson' && id === 'library') ||
-          (['plan', 'interview', 'resources'].includes(page) && id === 'home');
-        const dot = id === 'quiz' && due > 0 ? `<span class="bn-dot">${due}</span>` : '';
+          (['plan', 'tools', 'resources'].includes(page) && id === 'home');
+        const dot = id === 'quiz' && due > 0 ? `<span class="bn-dot">${due}</span>`
+          : id === 'interview' && weakCnt > 0 ? `<span class="bn-dot">${weakCnt}</span>` : '';
         return `<button class="${isActive ? 'active' : ''}" onclick="go('${id}')"><span class="bn-ic">${ic}</span><span>${label}</span>${dot}</button>`;
       }).join('');
     }
@@ -680,6 +690,26 @@
     const weekHrs = Number((weeklyStudyMinutes() / 60).toFixed(1));
     const goal = Number(state.weeklyGoalHours || 10);
     const syncOn = window.ELSync?.isConfigured();
+    const weak = window.ELInterview ? window.ELInterview.getWeaknessSummary(state) : { totalWeakItems: 0, topDomains: [], upcoming: null, daysLeft: null };
+    const topWeakLesson = weak.topDomains?.[0]?.lessons?.[0] || '';
+
+    const weakReminderHtml = (weak.totalWeakItems > 0 || weak.upcoming) ? `
+      <div class="weak-alert-banner">
+        <div class="split" style="flex-wrap:wrap">
+          <div>
+            <h3>🔔 智慧弱點與面試補強提醒</h3>
+            <p style="margin:2px 0 0;font-size:13.5px">
+              ${weak.upcoming ? `距離 <b>${esc(weak.upcoming.company)}（${esc(weak.upcoming.role)}）</b>面試還剩 <b>${weak.daysLeft} 天</b>！ ` : ''}
+              ${weak.totalWeakItems ? `目前弱點資料庫有 <b>${weak.totalWeakItems} 題</b>待補強，最弱領域：<b>${weak.topDomains.slice(0, 2).map(d => esc(d.domain)).join('、')}</b>。` : '目前尚無未克服弱點，建議進行一次目標公司實戰模擬測驗！'}
+            </p>
+          </div>
+          <div class="toolbar" style="margin:6px 0 0">
+            ${weak.totalWeakItems ? `<button class="sm primary" onclick="ELInterview.startWeaknessExam();go('interview')">🎯 立即弱點特訓 (${weak.totalWeakItems})</button>` : ''}
+            ${topWeakLesson ? `<button class="sm" onclick="openLesson('${topWeakLesson}')">▶ 先補最弱單元 ${esc(topWeakLesson)}</button>` : ''}
+            <button class="sm" onclick="ELInterview.setSubTab('weakness');go('interview')">查看弱點資料庫</button>
+          </div>
+        </div>
+      </div>` : '';
 
     const domainBars = groups.map((g, idx) => {
       const items = all().filter(x => x.group === idx);
@@ -705,6 +735,8 @@
         </div>
         <div class="muted">目前聚焦：${esc(next.id)} ${esc(next.title)} ${syncOn ? '· ☁ 雲端同步已啟用' : '· 尚未啟用雲端同步（點左下角或同步分頁設定）'}</div>
       </div>
+
+      ${weakReminderHtml}
 
       <div class="grid mobile-two">
         ${stat(`${doneCount()}/${all().length}`, '已理解 / 精熟', `已精熟 ${masteredCount()} 課`)}
@@ -1134,19 +1166,21 @@
   }
 
   function interview() {
+    const core = window.ELInterview ? window.ELInterview.renderView() : '';
     return `
-      <h2>IC Design House 面試訓練</h2>
-      <p class="muted">依職務調整重心：System/Silicon Validation 與 AE/FAE 重視 SI/PI、Bring-up、儀器量測與 RCA；RTL/Digital 需額外補強 Verilog/SV、STA、CDC 與 Verification。</p>
-      <div class="card">
-        <h3>90 秒結構化回答框架</h3>
-        <p><b>Concept</b>（物理/架構機制）→ <b>Design Trade-off</b>（限制條件與取捨）→ <b>Evidence</b>（量測/模擬數據）→ <b>Result</b>（修正方案與回歸裕度）</p>
-        <div class="callout">英文萬用句型：<i>"The issue was reproducible under [conditions]. We isolated potential causes by [single-variable experiment]. The measurement showed [waveform/data]. Based on the evidence, we implemented [fix] and verified [margin] across corners."</i></div>
-      </div>
-      <div class="toolbar">
-        <input id="iq" type="search" placeholder="搜尋面試題或關鍵字（如：hold、buck、eye、ESD…）" oninput="window._interviewList(this.value)">
-        <button class="primary" onclick="window._interviewList('', true)">隨機模擬 5 題</button>
-      </div>
-      <div id="interviewlist"></div>`;
+      ${core}
+      <details class="card" style="margin-top:18px">
+        <summary>📚 展開全 70 堂課通用面試題庫搜尋 &amp; 90 秒英文口說萬用句型</summary>
+        <div style="margin-top:12px">
+          <p><b>Concept</b>（物理機制）→ <b>Design Trade-off</b>（取捨）→ <b>Evidence</b>（波形/數據）→ <b>Result</b>（修正與回歸裕度）</p>
+          <div class="callout">英文句型：<i>"The issue was reproducible under [conditions]. We isolated potential causes by [single-variable experiment]. The measurement showed [waveform/data]. Based on the evidence, we implemented [fix] and verified [margin] across corners."</i></div>
+          <div class="toolbar">
+            <input id="iq" type="search" placeholder="搜尋 70 課面試題或關鍵字（如：hold、buck、eye、ESD…）" oninput="window._interviewList(this.value)">
+            <button class="sm primary" onclick="window._interviewList('', true)">隨機抽 5 題</button>
+          </div>
+          <div id="interviewlist"></div>
+        </div>
+      </details>`;
   }
 
   window._interviewList = function (q = '', random = false) {

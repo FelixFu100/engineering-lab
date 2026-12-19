@@ -148,6 +148,42 @@ window.ELSync = (() => {
     }
     out.custom = Array.from(cMap.values());
 
+    // Interview plans: union by id, newer updatedAt wins + merge studyDone
+    const pMap = new Map();
+    for (const p of (local.interviewPlans || [])) if (p && p.id) pMap.set(p.id, JSON.parse(JSON.stringify(p)));
+    for (const p of (remote.interviewPlans || [])) {
+      if (!p || !p.id) continue;
+      const ex = pMap.get(p.id);
+      if (!ex) pMap.set(p.id, JSON.parse(JSON.stringify(p)));
+      else {
+        const chosen = (p.updatedAt || '') > (ex.updatedAt || '') ? JSON.parse(JSON.stringify(p)) : ex;
+        chosen.studyDone = { ...(ex.studyDone || {}), ...(p.studyDone || {}) };
+        pMap.set(p.id, chosen);
+      }
+    }
+    out.interviewPlans = Array.from(pMap.values()).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+
+    // Interview exam logs: deduplicate by id, newest first
+    const ilMap = new Map();
+    for (const l of [...(local.interviewLogs || []), ...(remote.interviewLogs || [])]) {
+      if (l && l.id) ilMap.set(l.id, l);
+    }
+    out.interviewLogs = Array.from(ilMap.values()).sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 60);
+
+    // Weakness DB: per-key timestamped merge
+    out.weaknessDb = { ...(local.weaknessDb || {}) };
+    for (const [k, rv] of Object.entries(remote.weaknessDb || {})) {
+      const lv = out.weaknessDb[k];
+      if (!lv) out.weaknessDb[k] = rv;
+      else {
+        const lTime = lv.resolvedAt || lv.lastWrong || '';
+        const rTime = rv.resolvedAt || rv.lastWrong || '';
+        const pick = rTime > lTime ? { ...rv } : { ...lv };
+        pick.wrongCount = Math.max(Number(lv.wrongCount) || 0, Number(rv.wrongCount) || 0);
+        out.weaknessDb[k] = pick;
+      }
+    }
+
     // Skills radar: newer updatedAt wins
     if (remote.skills && (!local.skills?.updatedAt || (remote.skills.updatedAt || '') > (local.skills.updatedAt || ''))) {
       out.skills = remote.skills;
