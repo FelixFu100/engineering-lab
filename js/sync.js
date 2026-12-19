@@ -3,6 +3,8 @@
 
 window.ELSync = (() => {
   const CFG_KEY = 'felix-engineering-lab-sync-cfg';
+  const DEVICE_ID_KEY = 'felix-engineering-lab-device-id';
+  const DEFAULT_GIST_ID = 'f14aa4bd13cec9d6907a11d3187a426b';
   const GIST_FILENAME = 'engineering-lab-felix-sync.json';
   const GIST_DESC = 'Engineering Lab (Felix) — Cross-Device Learning Sync Data';
   const API = 'https://api.github.com';
@@ -12,12 +14,46 @@ window.ELSync = (() => {
   let pushTimer = null;
   let lastPullAt = 0;
 
+  function detectDeviceName() {
+    const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+    if (/iPhone/i.test(ua)) return 'iPhone (iOS)';
+    if (/iPad/i.test(ua) || (/Macintosh/i.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1)) return 'iPad (iPadOS)';
+    if (/Android/i.test(ua)) {
+      const isTablet = !/Mobile/i.test(ua) || (typeof window !== 'undefined' && Math.min(window.screen?.width || 0, window.screen?.height || 0) >= 600);
+      return isTablet ? 'Android 平板' : 'Android 手機';
+    }
+    if (/Macintosh|Mac OS X/i.test(ua)) return 'MacBook / macOS';
+    if (/Windows/i.test(ua)) return 'Windows PC';
+    return '網頁裝置';
+  }
+
+  function getDeviceInfo() {
+    let id = '';
+    try {
+      id = localStorage.getItem(DEVICE_ID_KEY) || '';
+      if (!id) {
+        id = 'D_' + Math.random().toString(36).slice(2, 10);
+        localStorage.setItem(DEVICE_ID_KEY, id);
+      }
+    } catch {
+      id = 'D_TEMP';
+    }
+    return { id, name: detectDeviceName() };
+  }
+
   function loadCfg() {
     try {
       const raw = localStorage.getItem(CFG_KEY);
-      return raw ? JSON.parse(raw) : { token: '', gistId: '', lastSync: '', autoSync: true, pendingPush: false };
+      const parsed = raw ? JSON.parse(raw) : {};
+      return {
+        token: parsed.token || '',
+        gistId: parsed.gistId || DEFAULT_GIST_ID,
+        lastSync: parsed.lastSync || '',
+        autoSync: parsed.autoSync !== false,
+        pendingPush: Boolean(parsed.pendingPush)
+      };
     } catch {
-      return { token: '', gistId: '', lastSync: '', autoSync: true, pendingPush: false };
+      return { token: '', gistId: DEFAULT_GIST_ID, lastSync: '', autoSync: true, pendingPush: false };
     }
   }
 
@@ -184,6 +220,13 @@ window.ELSync = (() => {
       }
     }
 
+    // Connected devices roster: keep latest lastSeen per device
+    out.devices = { ...(local.devices || {}) };
+    for (const [did, rv] of Object.entries(remote.devices || {})) {
+      const lv = out.devices[did];
+      if (!lv || (rv?.lastSeen || '') > (lv?.lastSeen || '')) out.devices[did] = rv;
+    }
+
     // Skills radar: newer updatedAt wins
     if (remote.skills && (!local.skills?.updatedAt || (remote.skills.updatedAt || '') > (local.skills.updatedAt || ''))) {
       out.skills = remote.skills;
@@ -239,16 +282,24 @@ window.ELSync = (() => {
     return JSON.parse(raw);
   }
 
-  async function updateGistState(token, gistId, stateObj) {
+  async function updateGistState(token, gistId, stateObj, { keepalive = false } = {}) {
     const res = await fetch(`${API}/gists/${encodeURIComponent(gistId)}`, {
       method: 'PATCH',
       headers: headers(token),
+      keepalive,
       body: JSON.stringify({
         description: GIST_DESC,
         files: { [GIST_FILENAME]: { content: JSON.stringify(stateObj, null, 2) } }
       })
     });
     if (!res.ok) throw new Error(`更新雲端 Gist 失敗 (${res.status})`);
+  }
+
+  function stampCurrentDevice(stateObj) {
+    const dev = getDeviceInfo();
+    stateObj.devices = stateObj.devices || {};
+    stateObj.devices[dev.id] = { name: dev.name, lastSeen: new Date().toISOString() };
+    return stateObj;
   }
 
   function setStatus(s, msg = '') {
@@ -274,7 +325,7 @@ window.ELSync = (() => {
     setStatus('syncing', '正在同步至 GitHub Private Gist…');
     try {
       let gistId = (cfg.gistId || '').trim();
-      const localState = getState();
+      const localState = stampCurrentDevice(getState());
 
       if (!gistId) {
         gistId = await findExistingGist(cfg.token);
@@ -291,8 +342,28 @@ window.ELSync = (() => {
         return { ok: true, created: true, gistId };
       }
 
-      const remoteState = await fetchGistState(cfg.token, gistId);
-      const merged = remoteState ? mergeState(localState, remoteState) : localState;
+      let remoteState = null;
+      try {
+        remoteState = await fetchGistState(cfg.token, gistId);
+      } catch {
+        // Fallback: auto-discover existing gist by filename if preset ID not found
+        const found = await findExistingGist(cfg.token);
+        if (found) {
+          gistId = found;
+          remoteState = await fetchGistState(cfg.token, gistId);
+        } else {
+          gistId = await createGist(cfg.token, localState);
+          cfg.gistId = gistId;
+          cfg.lastSync = new Date().toISOString();
+          cfg.pendingPush = false;
+          saveCfg(cfg);
+          lastPullAt = Date.now();
+          setStatus('ok', '已建立私有雲端備份並同步');
+          return { ok: true, created: true, gistId };
+        }
+      }
+
+      const merged = stampCurrentDevice(remoteState ? mergeState(localState, remoteState) : localState);
       applyMergedState(merged);
       await updateGistState(cfg.token, gistId, merged);
 
@@ -310,6 +381,18 @@ window.ELSync = (() => {
     }
   }
 
+  function flushOnHide(getState) {
+    const cfg = loadCfg();
+    if (!cfg.token || !cfg.gistId || !cfg.autoSync || !navigator.onLine) return;
+    if (!pushTimer && !cfg.pendingPush) return;
+    clearTimeout(pushTimer);
+    pushTimer = null;
+    try {
+      const payload = stampCurrentDevice(getState());
+      updateGistState(cfg.token, cfg.gistId, payload, { keepalive: true }).catch(() => {});
+    } catch {}
+  }
+
   function schedulePush(getState, applyMergedState) {
     const cfg = loadCfg();
     if (!cfg.token || !cfg.autoSync) return;
@@ -321,14 +404,15 @@ window.ELSync = (() => {
     }
     clearTimeout(pushTimer);
     pushTimer = setTimeout(() => {
+      pushTimer = null;
       syncNow(getState, applyMergedState, { silent: true });
-    }, 2600);
+    }, 2200);
   }
 
   function maybePullOnFocus(getState, applyMergedState) {
     const cfg = loadCfg();
     if (!cfg.token || !cfg.autoSync || !navigator.onLine) return;
-    if (Date.now() - lastPullAt < 45000 && !cfg.pendingPush) return;
+    if (Date.now() - lastPullAt < 20000 && !cfg.pendingPush) return;
     syncNow(getState, applyMergedState, { silent: true });
   }
 
@@ -364,11 +448,14 @@ window.ELSync = (() => {
   }
 
   return {
+    DEFAULT_GIST_ID,
     loadCfg,
     saveCfg,
     isConfigured,
+    getDeviceInfo,
     mergeState,
     syncNow,
+    flushOnHide,
     schedulePush,
     maybePullOnFocus,
     buildPairingUrl,

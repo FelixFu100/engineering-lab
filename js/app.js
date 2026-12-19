@@ -49,7 +49,8 @@
       custom: [],
       interviewPlans: [],
       interviewLogs: [],
-      weaknessDb: {}
+      weaknessDb: {},
+      devices: {}
     };
   }
 
@@ -1293,38 +1294,75 @@
     const cfg = window.ELSync?.loadCfg() || {};
     const noted = all().filter(x => state.notes[x.id]?.trim());
     const pairUrl = cfg.token ? window.ELSync.buildPairingUrl() : '';
+    const devNow = window.ELSync?.getDeviceInfo?.() || { id: '', name: '目前裝置' };
+    const devicesList = Object.entries(state.devices || {})
+      .sort((a, b) => (b[1]?.lastSeen || '').localeCompare(a[1]?.lastSeen || ''));
+    let qrSvg = '';
+    if (pairUrl && window.ELQRCode) {
+      try { qrSvg = window.ELQRCode.toSVG(pairUrl, 224); } catch {}
+    }
+
     return `
       <h2>跨裝置雲端同步、筆記與資料管理</h2>
 
       <!-- GitHub Private Gist Sync Card -->
       <div class="card">
-        <div class="split">
-          <h3>☁ GitHub Private Gist 雲端同步（iMac ↔ iPhone ↔ 安卓平板）</h3>
-          <span class="tag ${cfg.token ? 'ok' : 'warn'}">${cfg.token ? '已連結' : '尚未設定'}</span>
+        <div class="split" style="flex-wrap:wrap">
+          <h3>☁ 跨平台同步中心（MacBook ↔ iPhone ↔ Android 平板）</h3>
+          <span class="tag ${cfg.token ? 'ok' : 'warn'}">${cfg.token ? '✓ 雲端同步已啟用' : '待貼入一次性金鑰'}</span>
         </div>
-        <p class="muted">透過你自己的 <b>GitHub 私有 Gist</b> 永久免費同步進度、SRS 複習排程、學習時數、能力雷達與所有筆記。支援三裝置同時離線學習後智慧合併（不互相覆蓋）。Token 僅存於你的裝置本機，絕不外傳。</p>
+        <p class="muted">
+          你的專屬私有雲端資料庫（GitHub Private Gist：<code>${esc(cfg.gistId || window.ELSync?.DEFAULT_GIST_ID || '')}</code>）<b>已預先建置完成</b>！
+          所有課程進度、AI 白板釘選影片、企業面試考古題、弱點資料庫與工程筆記皆會自動雙向合併，支援三台裝置離線學習與背景自動上傳。
+        </p>
 
-        <details ${cfg.token ? '' : 'open'}>
-          <summary>30 秒首次設定步驟（僅需在 iMac 做一次）</summary>
-          <ol style="font-size:13.5px">
-            <li>開啟 <a href="https://github.com/settings/tokens/new?description=EngineeringLabSync&scopes=gist" target="_blank" rel="noopener">GitHub Token 建立頁面 ↗</a>（已自動勾選最小權限 <code>gist</code>，完全無需 repo 權限）。</li>
-            <li>Expiration 建議選 <b>No expiration</b>（長期自用免過期），點 <b>Generate token</b> 並複製 <code>ghp_...</code>。</li>
-            <li>貼到下方欄位按 <b>儲存並立即同步</b>（系統會自動搜尋或建立私有 Gist）。</li>
-            <li>按下方的 <b>複製跨裝置配對連結</b>，傳到你的 iPhone 與安卓平板用瀏覽器打開，1 秒完成全裝置同步並加入主畫面！</li>
-          </ol>
-        </details>
+        ${devicesList.length ? `
+          <div class="callout" style="margin:10px 0">
+            <b>📱 已連線同步的裝置（目前使用：${esc(devNow.name)}）：</b>
+            <div class="toolbar" style="margin:6px 0 0">
+              ${devicesList.map(([id, d]) => `
+                <span class="pill" style="background:var(--surface);color:var(--text)">
+                  ${id === devNow.id ? '● ' : '○ '}<b>${esc(d.name)}</b> · ${d.lastSeen ? new Date(d.lastSeen).toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '已連結'}
+                </span>`).join('')}
+            </div>
+          </div>` : ''}
+
+        ${!cfg.token ? `
+          <div class="callout" style="margin:10px 0">
+            <b>⚡ 20 秒啟用三端同步（只需在 MacBook 做一次）：</b>
+            <ol style="font-size:13.5px;margin:6px 0 0">
+              <li>點擊 <a href="https://github.com/settings/tokens/new?description=EngineeringLabSync&scopes=gist" target="_blank" rel="noopener"><b>前往 GitHub 產生 gist 專用金鑰 ↗</b></a>（已自動勾選最小權限 <code>gist</code>，Expiration 選 <b>No expiration</b> → 按 Generate token 複製 <code>ghp_...</code>）。</li>
+              <li>貼入下方欄位按 <b>「儲存並立即同步」</b>（Gist ID 已自動帶入你的私有資料庫）。</li>
+              <li>畫面立刻出現<b>專屬配對 QR Code</b> → 用 <b>iPhone 相機</b> 與 <b>Android 平板相機</b>直接掃描打開，三端立刻完成同步！</li>
+            </ol>
+          </div>` : ''}
 
         <div class="toolbar">
-          <input id="sync-token" type="password" placeholder="貼上 GitHub Classic Token (ghp_... 僅需 gist 權限)" value="${esc(cfg.token || '')}">
-          <input id="sync-gist" type="text" placeholder="Gist ID（留空將自動搜尋或建立）" value="${esc(cfg.gistId || '')}" style="max-width:260px">
+          <input id="sync-token" type="password" placeholder="貼上 GitHub gist 專用 Token (ghp_...)" value="${esc(cfg.token || '')}">
+          <input id="sync-gist" type="text" placeholder="私有 Gist ID（已自動預填）" value="${esc(cfg.gistId || '')}" style="max-width:270px">
         </div>
         <div class="toolbar">
-          <button class="primary" onclick="window._saveAndSync()">儲存並立即同步</button>
+          <button class="primary" onclick="window._saveAndSync()">☁ 儲存並立即同步</button>
           ${cfg.token ? `<button onclick="window._copyPairLink()">📋 複製跨裝置配對連結</button>` : ''}
-          ${cfg.token ? `<button class="danger" onclick="window._disconnectSync()">解除此裝置同步</button>` : ''}
+          ${cfg.token ? `<button class="danger sm" onclick="window._disconnectSync()">解除此裝置</button>` : ''}
         </div>
-        ${cfg.lastSync ? `<p class="muted">Gist ID: <code>${esc(cfg.gistId)}</code> · 上次同步：${new Date(cfg.lastSync).toLocaleString()}</p>` : ''}
-        ${pairUrl ? `<p class="muted">⚠ 配對連結內含你的 Gist 權杖，僅限傳送給自己的裝置，請勿公開分享；開啟後網址列會自動清除權杖。</p>` : ''}
+        ${cfg.lastSync ? `<p class="muted">目前裝置：${esc(devNow.name)} · 上次成功同步：${new Date(cfg.lastSync).toLocaleString()}</p>` : ''}
+
+        ${qrSvg ? `
+          <div style="margin-top:14px;padding-top:14px;border-top:1px dashed var(--line)">
+            <div class="split" style="flex-wrap:wrap;align-items:flex-start;gap:16px">
+              <div class="qr-box">${qrSvg}</div>
+              <div style="flex:1;min-width:220px">
+                <h3 style="margin-top:4px">📱 手機 / Android 平板掃碼 1 秒配對</h3>
+                <ol style="font-size:13.5px">
+                  <li>拿起 <b>iPhone</b> 或 <b>Android 平板</b> 直接開啟相機對準左側 QR Code。</li>
+                  <li>點擊彈出網址開啟 Engineering Lab，系統會<b>自動寫入同步設定、清空網址列參數並拉取最新進度</b>。</li>
+                  <li>再點「加入主畫面 / 安裝應用程式」，之後三台裝置就會全自動雙向同步！</li>
+                </ol>
+                <p class="muted">🔒 此 QR Code 完全由瀏覽器本機運算生成，金鑰絕不經過任何第三方伺服器；僅供本人裝置掃描，請勿截圖外流。</p>
+              </div>
+            </div>
+          </div>` : ''}
       </div>
 
       <!-- Optional Live Gemini AI Tutor Key -->
@@ -1672,9 +1710,24 @@
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && window.ELSync) {
+    if (!window.ELSync) return;
+    if (document.visibilityState === 'visible') {
       window.ELSync.maybePullOnFocus(() => state, applyMergedState);
+    } else if (document.visibilityState === 'hidden') {
+      window.ELSync.flushOnHide(() => state);
     }
+  });
+
+  window.addEventListener('pagehide', () => {
+    if (window.ELSync) window.ELSync.flushOnHide(() => state);
+  });
+
+  window.addEventListener('pageshow', () => {
+    if (window.ELSync) window.ELSync.maybePullOnFocus(() => state, applyMergedState);
+  });
+
+  window.addEventListener('focus', () => {
+    if (window.ELSync) window.ELSync.maybePullOnFocus(() => state, applyMergedState);
   });
 
   // Register Service Worker for offline PWA
