@@ -66,13 +66,33 @@ window.ELSync = (() => {
     return Boolean(c.token && c.token.trim().length > 10);
   }
 
-  function headers(token) {
-    return {
+  function normalizeToken(raw) {
+    let t = String(raw || '').replace(/[\u200B-\u200D\uFEFF\r\n]/g, '').trim();
+    t = t.replace(/^["'`]+|["'`]+$/g, '').trim();
+    t = t.replace(/^(?:Bearer|token)\s+/i, '').trim();
+    return t;
+  }
+
+  function validateTokenFormat(raw) {
+    const t = normalizeToken(raw);
+    if (!t) return { ok: false, msg: '請先貼上 GitHub Token（以 ghp_ 開頭）' };
+    if (/^AIza/i.test(t)) return { ok: false, msg: '你貼到的是 Gemini API Key，請改貼到下方的「Gemini 金鑰」欄位；此處需貼 GitHub ghp_ 開頭的 Token！' };
+    if (/^[0-9a-f]{32}$/i.test(t)) return { ok: false, msg: '你貼到的是 Gist ID，不是 GitHub Token！Token 應以 ghp_ 開頭（約 40 碼）。' };
+    if (/^https?:\/\//i.test(t)) return { ok: false, msg: '你貼到的是網址，請貼上 GitHub 產生的 ghp_ 開頭 Token 字串。' };
+    if (!/^(ghp_|gho_|ghu_|github_pat_)/.test(t)) {
+      return { ok: false, msg: `格式不符（開頭為「${t.slice(0, 4)}…」，長度 ${t.length}，可能是瀏覽器自動填入了密碼！正確的 GitHub Token 應以 ghp_ 開頭，請點 👁 檢查內容）` };
+    }
+    return { ok: true, token: t };
+  }
+
+  function headers(token, isWrite = false) {
+    const h = {
       'Accept': 'application/vnd.github+json',
-      'Authorization': `Bearer ${token.trim()}`,
-      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${normalizeToken(token)}`,
       'X-GitHub-Api-Version': '2022-11-28'
     };
+    if (isWrite) h['Content-Type'] = 'application/json';
+    return h;
   }
 
   // Smart lesson-granular merge between local and remote states
@@ -242,8 +262,24 @@ window.ELSync = (() => {
     return out;
   }
 
+  async function verifyToken(token) {
+    const chk = validateTokenFormat(token);
+    if (!chk.ok) throw new Error(chk.msg);
+    const res = await fetch(`${API}/user`, { headers: headers(chk.token, false), cache: 'no-store' });
+    if (res.status === 401) {
+      throw new Error(`GitHub 拒絕此 Token（401 Bad credentials，開頭 ${chk.token.slice(0, 6)}… 長度 ${chk.token.length}）。請確認是否已過期、被撤銷或複製不完整，建議重新產生一支勾選 gist 的 Classic Token。`);
+    }
+    if (!res.ok) throw new Error(`驗證 Token 失敗 (HTTP ${res.status})`);
+    const scopes = res.headers.get('x-oauth-scopes') || '';
+    const user = await res.json();
+    if (scopes && !/\bgist\b/.test(scopes) && !chk.token.startsWith('github_pat_')) {
+      throw new Error(`Token 有效（帳號 ${user.login}），但缺少 gist 權限（目前權限：${scopes || '無'}）！請重新勾選 gist 產生新 Token。`);
+    }
+    return { login: user.login, scopes, token: chk.token };
+  }
+
   async function findExistingGist(token) {
-    const res = await fetch(`${API}/gists?per_page=50`, { headers: headers(token) });
+    const res = await fetch(`${API}/gists?per_page=50`, { headers: headers(token, false), cache: 'no-store' });
     if (!res.ok) throw new Error(`GitHub API ${res.status}（請確認 Token 是否具備 gist 權限）`);
     const list = await res.json();
     const match = list.find(g => g.files && g.files[GIST_FILENAME]);
@@ -253,7 +289,7 @@ window.ELSync = (() => {
   async function createGist(token, stateObj) {
     const res = await fetch(`${API}/gists`, {
       method: 'POST',
-      headers: headers(token),
+      headers: headers(token, true),
       body: JSON.stringify({
         description: GIST_DESC,
         public: false,
@@ -267,9 +303,10 @@ window.ELSync = (() => {
 
   async function fetchGistState(token, gistId) {
     const res = await fetch(`${API}/gists/${encodeURIComponent(gistId)}`, {
-      headers: headers(token),
+      headers: headers(token, false),
       cache: 'no-store'
     });
+    if (res.status === 401) throw new Error('AUTH_401');
     if (!res.ok) throw new Error(`讀取 Gist 失敗 (${res.status})`);
     const data = await res.json();
     const file = data.files?.[GIST_FILENAME] || Object.values(data.files || {})[0];
@@ -285,7 +322,7 @@ window.ELSync = (() => {
   async function updateGistState(token, gistId, stateObj, { keepalive = false } = {}) {
     const res = await fetch(`${API}/gists/${encodeURIComponent(gistId)}`, {
       method: 'PATCH',
-      headers: headers(token),
+      headers: headers(token, true),
       keepalive,
       body: JSON.stringify({
         description: GIST_DESC,
@@ -324,6 +361,11 @@ window.ELSync = (() => {
 
     setStatus('syncing', '正在同步至 GitHub Private Gist…');
     try {
+      const cleanToken = normalizeToken(cfg.token);
+      if (!silent) {
+        await verifyToken(cleanToken);
+      }
+      cfg.token = cleanToken;
       let gistId = (cfg.gistId || '').trim();
       const localState = stampCurrentDevice(getState());
 
@@ -449,6 +491,9 @@ window.ELSync = (() => {
 
   return {
     DEFAULT_GIST_ID,
+    normalizeToken,
+    validateTokenFormat,
+    verifyToken,
     loadCfg,
     saveCfg,
     isConfigured,

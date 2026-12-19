@@ -1338,8 +1338,9 @@
           </div>` : ''}
 
         <div class="toolbar">
-          <input id="sync-token" type="password" placeholder="貼上 GitHub gist 專用 Token (ghp_...)" value="${esc(cfg.token || '')}">
-          <input id="sync-gist" type="text" placeholder="私有 Gist ID（已自動預填）" value="${esc(cfg.gistId || '')}" style="max-width:270px">
+          <input id="sync-token" type="password" autocomplete="new-password" spellcheck="false" data-1p-ignore data-lpignore="true" placeholder="貼上 GitHub gist 專用 Token (ghp_...)" value="${esc(cfg.token || '')}">
+          <button class="sm" type="button" onclick="window._toggleTokenVis()" title="顯示/隱藏 Token">👁</button>
+          <input id="sync-gist" type="text" autocomplete="off" spellcheck="false" placeholder="私有 Gist ID（已自動預填）" value="${esc(cfg.gistId || '')}" style="max-width:270px">
         </div>
         <div class="toolbar">
           <button class="primary" onclick="window._saveAndSync()">☁ 儲存並立即同步</button>
@@ -1476,16 +1477,22 @@
     notify('已移除此課釘選影片');
   };
 
+  window._toggleTokenVis = function () {
+    const el = document.getElementById('sync-token');
+    if (el) el.type = el.type === 'password' ? 'text' : 'password';
+  };
+
   window._saveAndSync = async function () {
-    const token = (document.getElementById('sync-token')?.value || '').trim();
+    const rawToken = document.getElementById('sync-token')?.value || '';
     const gistId = (document.getElementById('sync-gist')?.value || '').trim();
-    if (!token) {
-      notify('請輸入 GitHub Token');
+    const chk = window.ELSync.validateTokenFormat(rawToken);
+    if (!chk.ok) {
+      notify(chk.msg);
       return;
     }
     const cfg = window.ELSync.loadCfg();
-    cfg.token = token;
-    cfg.gistId = gistId;
+    cfg.token = chk.token;
+    cfg.gistId = gistId || window.ELSync.DEFAULT_GIST_ID;
     cfg.autoSync = true;
     window.ELSync.saveCfg(cfg);
     await handleQuickSync();
